@@ -1,15 +1,18 @@
 import { createHash } from "node:crypto";
 
 export const DEVICE_POLL_PATH = "/api/power/device/poll";
-export const COMMAND_TTL_SECONDS = 30;
+export const COMMAND_TTL_SECONDS = 90;
 export const NONCE_TTL_SECONDS = 120;
-export const HEARTBEAT_TTL_SECONDS = 90;
+export const HEARTBEAT_TTL_SECONDS = 180;
+export const HEARTBEAT_WRITE_SECONDS = 90;
 export const INFLIGHT_TTL_SECONDS = 180;
 export const ACK_TTL_SECONDS = 86_400;
 export const GRANT_TTL_SECONDS = 60;
 export const CHALLENGE_TTL_SECONDS = 120;
 export const CLOCK_SKEW_SECONDS = 60;
 export const DEVICE_RATE_LIMIT = 40;
+export const DEVICE_POLL_INTERVAL_MS = 25_000;
+export const DEVICE_MIN_POLL_INTERVAL_MS = 15_000;
 export const OWNER_RATE_LIMIT = 30;
 export const AUDIT_LIMIT = 100;
 export const MAX_PASSKEYS = 8;

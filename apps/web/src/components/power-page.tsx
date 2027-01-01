@@ -62,7 +62,7 @@ function PowerConsole({ status, pcOffline }: { status: PowerStatus; pcOffline: b
       <div className="resource-summary__item"><div className="resource-summary__label">마지막 응답</div><div className="resource-summary__value">{seen}</div><div className="panel__subtitle">{status.pending ? "명령 대기 중" : status.inflight ? "전달 후 응답 대기" : `명령 유지 ${status.commandTtlSeconds}초`}</div></div>
     </section>
     {!status.configured && <section className="state-card resource-note" role="status"><span className="state-card__icon"><Power size={20} /></span><h2>전원 장치가 구성되지 않았습니다</h2><p>Vercel에 장치 비밀과 Upstash Redis를 설정하고, ESP32 config.h에 같은 비밀을 넣은 뒤 다시 확인하세요.</p></section>}
-    {status.configured && !status.device.online && <div className="resource-note" role="status">ESP32가 최근 90초 안에 응답하지 않았습니다. 명령은 {status.commandTtlSeconds}초 후 사라집니다.</div>}
+    {status.configured && !status.device.online && <div className="resource-note" role="status">ESP32가 최근 180초 안에 응답하지 않았습니다. 명령은 {status.commandTtlSeconds}초 후 사라집니다.</div>}
     <section className="panel resource-table-panel">
       <div className="panel__head"><div><h2 className="panel__title">전원 동작</h2><p className="panel__subtitle">소유자 Passkey로 한 번 확인한 명령만 ESP32에 전달됩니다.</p></div></div>
       <div className="power-actions">
@@ -195,7 +195,7 @@ function PowerDialog({ action, deviceId, onClose }: { action: "power_on" | "powe
     <section className="action-dialog" role="dialog" aria-modal="true" aria-labelledby="power-action-title" data-power-dialog>
       <div className="action-dialog__top"><span className="action-dialog__icon"><Power size={19} aria-hidden="true" /></span><button className="icon-button" onClick={onClose} disabled={pending} aria-label="창 닫기"><X size={18} /></button></div>
       <h2 id="power-action-title">{label} 확인</h2>
-      <p className="muted-copy">ESP32는 메인보드 전원 버튼을 짧게 누릅니다. 명령은 한 번만 전달되고 {30}초 안에 사라집니다.</p>
+      <p className="muted-copy">ESP32는 메인보드 전원 버튼을 짧게 누릅니다. 명령은 한 번만 전달되고 90초 안에 사라집니다.</p>
       <dl className="action-target"><div><dt>작업</dt><dd>{label}</dd></div><div><dt>장치</dt><dd className="mono-text">{deviceId}</dd></div></dl>
       <div className="reauth-notice">실행 전 이 동작에만 쓰는 Passkey 재인증이 필요합니다. 길게 눌러 강제 종료하지 않습니다.</div>
       {error && <p className="inline-error" role="alert">{error}</p>}

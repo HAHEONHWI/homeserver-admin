@@ -2,12 +2,23 @@ import { PowerHttpError } from "./errors.ts";
 
 export interface PowerStore {
   get(key: string): Promise<string | null>;
+  mget(keys: string[]): Promise<(string | null)[]>;
   set(key: string, value: string, options?: { ttlSeconds?: number; nx?: boolean }): Promise<"OK" | null>;
   getDel(key: string): Promise<string | null>;
   increment(key: string, ttlSeconds: number): Promise<number>;
   pushTrim(key: string, value: string, max: number): Promise<void>;
   range(key: string, start: number, stop: number): Promise<string[]>;
 }
+
+export const UPSTASH_COMMAND_COST = {
+  get: 1,
+  mget: 1,
+  set: 1,
+  getDel: 1,
+  increment: 2,
+  pushTrim: 2,
+  range: 1,
+} as const;
 
 type MemoryEntry = { value: string; expiresAt: number | null };
 
@@ -28,6 +39,10 @@ export class MemoryPowerStore implements PowerStore {
 
   async get(key: string): Promise<string | null> {
     return this.live(key)?.value ?? null;
+  }
+
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    return keys.map((key) => this.live(key)?.value ?? null);
   }
 
   async set(key: string, value: string, options?: { ttlSeconds?: number; nx?: boolean }): Promise<"OK" | null> {
@@ -113,6 +128,13 @@ export class UpstashPowerStore implements PowerStore {
     return typeof result === "string" ? result : null;
   }
 
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    if (keys.length === 0) return [];
+    const result = await this.call(["MGET", ...keys]);
+    if (!Array.isArray(result) || result.length !== keys.length) return keys.map(() => null);
+    return result.map((item) => typeof item === "string" ? item : null);
+  }
+
   async set(key: string, value: string, options?: { ttlSeconds?: number; nx?: boolean }): Promise<"OK" | null> {
     guardRecord(key, value);
     const args = ["SET", key, value];
@@ -128,7 +150,6 @@ export class UpstashPowerStore implements PowerStore {
   }
 
   async increment(key: string, ttlSeconds: number): Promise<number> {
-    await this.call(["SET", key, "0", "EX", String(ttlSeconds), "NX"]);
     const value = await this.call(["INCR", key]);
     await this.call(["EXPIRE", key, String(ttlSeconds), "NX"]);
     if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -174,6 +195,50 @@ export class UpstashPowerStore implements PowerStore {
     }
     if (payload.error) throw new PowerHttpError(503, "Power store is unavailable");
     return payload.result ?? null;
+  }
+}
+
+export class CountingPowerStore implements PowerStore {
+  commands = 0;
+  private readonly inner: PowerStore;
+
+  constructor(inner: PowerStore) {
+    this.inner = inner;
+  }
+
+  async get(key: string): Promise<string | null> {
+    this.commands += UPSTASH_COMMAND_COST.get;
+    return this.inner.get(key);
+  }
+
+  async mget(keys: string[]): Promise<(string | null)[]> {
+    this.commands += UPSTASH_COMMAND_COST.mget;
+    return this.inner.mget(keys);
+  }
+
+  async set(key: string, value: string, options?: { ttlSeconds?: number; nx?: boolean }): Promise<"OK" | null> {
+    this.commands += UPSTASH_COMMAND_COST.set;
+    return this.inner.set(key, value, options);
+  }
+
+  async getDel(key: string): Promise<string | null> {
+    this.commands += UPSTASH_COMMAND_COST.getDel;
+    return this.inner.getDel(key);
+  }
+
+  async increment(key: string, ttlSeconds: number): Promise<number> {
+    this.commands += UPSTASH_COMMAND_COST.increment;
+    return this.inner.increment(key, ttlSeconds);
+  }
+
+  async pushTrim(key: string, value: string, max: number): Promise<void> {
+    this.commands += UPSTASH_COMMAND_COST.pushTrim;
+    return this.inner.pushTrim(key, value, max);
+  }
+
+  async range(key: string, start: number, stop: number): Promise<string[]> {
+    this.commands += UPSTASH_COMMAND_COST.range;
+    return this.inner.range(key, start, stop);
   }
 }
 

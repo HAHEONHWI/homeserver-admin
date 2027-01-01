@@ -96,10 +96,12 @@ export function useContainerStatsQuery(containerId: string, enabled: boolean) {
 }
 
 export function usePowerStatusQuery() {
+  const visible = usePageVisible();
   return useQuery({
     queryKey: ["power-status"],
     queryFn: ({ signal }) => getPowerStatus(signal),
-    refetchInterval: 5_000,
+    refetchInterval: visible ? 20_000 : false,
+    refetchIntervalInBackground: false,
     retry: false,
   });
 }

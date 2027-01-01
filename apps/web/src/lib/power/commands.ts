@@ -6,6 +6,7 @@ import {
   COMMAND_TTL_SECONDS,
   GRANT_TTL_SECONDS,
   HEARTBEAT_TTL_SECONDS,
+  HEARTBEAT_WRITE_SECONDS,
   INFLIGHT_TTL_SECONDS,
   OWNER_RATE_LIMIT,
   powerKeys,
@@ -34,6 +35,13 @@ export type AuditEvent = {
 };
 type StoredCommand = PublicCommand & { actor: string };
 export type Heartbeat = { state: PowerState; firmware: string; seenAt: string };
+
+type HeartbeatCache = { state: PowerState; firmware: string; writtenAt: number };
+const heartbeatWrites = new Map<string, HeartbeatCache>();
+
+export function resetHeartbeatWritesForTests(): void {
+  heartbeatWrites.clear();
+}
 
 export async function issueGrant(store: PowerStore, subject: string, operation: string, target: string): Promise<string> {
   const token = randomBytes(32).toString("base64url");
@@ -95,15 +103,12 @@ export async function handleDevicePoll(input: {
 }): Promise<{ command: PublicCommand | null; ack: AckDisposition }> {
   const nowMs = input.nowMs ?? Date.now();
   const report = parsePoll(input.body);
-  await input.store.set(powerKeys.state(input.deviceId), JSON.stringify({
-    state: report.state,
-    firmware: report.firmware,
-    seenAt: new Date(nowMs).toISOString(),
-  }), { ttlSeconds: HEARTBEAT_TTL_SECONDS });
+  await writeHeartbeat(input.store, input.deviceId, report, nowMs, Boolean(report.ack));
   const ack = report.ack
     ? await recordAck(input.store, input.deviceId, report.ack, nowMs)
     : "ignored";
   const command = await takePending(input.store, input.deviceId, nowMs);
+  if (command) await writeHeartbeat(input.store, input.deviceId, report, nowMs, true);
   return { command, ack };
 }
 
@@ -114,9 +119,14 @@ export async function readPowerView(store: PowerStore, deviceId: string, nowMs =
   inflight: PublicCommand | null;
   audit: AuditEvent[];
 }> {
-  const heartbeat = parseHeartbeat(await store.get(powerKeys.state(deviceId)));
-  const pending = publicOrNull(parseCommand(await store.get(powerKeys.pending(deviceId))), nowMs);
-  const inflight = publicOrNull(parseCommand(await store.get(powerKeys.inflight(deviceId))), nowMs);
+  const [stateRaw, pendingRaw, inflightRaw] = await store.mget([
+    powerKeys.state(deviceId),
+    powerKeys.pending(deviceId),
+    powerKeys.inflight(deviceId),
+  ]);
+  const heartbeat = parseHeartbeat(stateRaw ?? null);
+  const pending = publicOrNull(parseCommand(pendingRaw ?? null), nowMs);
+  const inflight = publicOrNull(parseCommand(inflightRaw ?? null), nowMs);
   const audit = (await store.range(powerKeys.audit(deviceId), 0, AUDIT_LIMIT - 1))
     .map(parseAudit)
     .filter((event): event is AuditEvent => event !== null);
@@ -136,6 +146,27 @@ export async function recordAudit(store: PowerStore, deviceId: string, event: Om
     detail: cleanDetail(event.detail),
   };
   await store.pushTrim(powerKeys.audit(deviceId), JSON.stringify(record), AUDIT_LIMIT);
+}
+
+async function writeHeartbeat(
+  store: PowerStore,
+  deviceId: string,
+  report: { state: PowerState; firmware: string },
+  nowMs: number,
+  force: boolean,
+): Promise<void> {
+  const previous = heartbeatWrites.get(deviceId);
+  const unchanged = previous
+    && previous.state === report.state
+    && previous.firmware === report.firmware
+    && nowMs - previous.writtenAt < HEARTBEAT_WRITE_SECONDS * 1000;
+  if (!force && unchanged) return;
+  await store.set(powerKeys.state(deviceId), JSON.stringify({
+    state: report.state,
+    firmware: report.firmware,
+    seenAt: new Date(nowMs).toISOString(),
+  }), { ttlSeconds: HEARTBEAT_TTL_SECONDS });
+  heartbeatWrites.set(deviceId, { state: report.state, firmware: report.firmware, writtenAt: nowMs });
 }
 
 async function takePending(store: PowerStore, deviceId: string, nowMs: number): Promise<PublicCommand | null> {

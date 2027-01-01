@@ -22,7 +22,7 @@ Open `firmware/esp32-power/esp32-power.ino` in the Arduino IDE or as a PlatformI
 
 ## Protocol
 
-Every 3 seconds the device `POST`s `https://<vercel>/api/power/device/poll` with:
+Every 25 seconds the device `POST`s `https://<vercel>/api/power/device/poll` with:
 
 - `X-Power-Device-Id`
 - `X-Power-Timestamp` as Unix seconds
@@ -35,8 +35,12 @@ The HMAC key is the 32 raw bytes decoded from `POWER_DEVICE_SECRET`. The message
 <timestamp>\n<nonce>\nPOST\n/api/power/device/poll\n<sha256 hex of the raw body>
 ```
 
-The body is JSON: `state` (`on`, `off`, or `unknown`), `firmware`, and `ack` (`null` or `{id,result}`). The server allows a 60-second clock skew, stores the nonce for 120 seconds, and returns at most one command. A command is removed when it is delivered. A second poll does not receive it again. Commands expire after 30 seconds.
+The body is JSON: `state` (`on`, `off`, or `unknown`), `firmware`, and `ack` (`null` or `{id,result}`). The server allows a 60-second clock skew, stores the nonce for 120 seconds, and returns at most one command. A command is removed when it is delivered. A second poll does not receive it again. Commands expire after 90 seconds so one missed 25-second poll can still collect them.
 
-The response is `{"ack":"...","command":null}` or `{"ack":"...","command":{"id":"...","action":"power_on"|"power_off","expiresAt":"..."}}`. The device pulses only for those two actions, skips a pulse when the sense pin already matches the requested state, and sends the result on the next poll.
+The response is `{"ack":"...","command":null,"pollAfterMs":25000}` or the same object with `"command":{"id":"...","action":"power_on"|"power_off","expiresAt":"..."}`. Firmware version 2 waits `pollAfterMs` when that value is between 15 and 60 seconds. The device pulses only for those two actions, skips a pulse when the sense pin already matches the requested state, and sends the result on the next poll.
+
+Idle polls spend two Upstash commands: one `SET NX` for the nonce and one `GETDEL` for a pending command. The heartbeat is rewritten at most every 90 seconds unless the reported state changes or a command is delivered. A 31-day month of 25-second idle polling is about 244,000 commands, under half of the free 500,000-command quota. Power-on latency is one poll interval, about 25 seconds.
+
+**Reflash required.** Version 1 firmware still polls every 3 seconds and ignores `pollAfterMs`. Deploying the Vercel change without reflashing leaves the old interval in place. The server rejects HMAC-valid polls that arrive sooner than 15 seconds on the same instance, which reduces Redis writes only while that instance stays warm. Flash version 2 so the ESP32 itself waits 25 seconds.
 
 The ESP32 does not use Cloudflare Access. The Vercel hostname's Access application needs a bypass only for `POST /api/power/device/poll`. Every other path stays behind Access. The device secret is the only credential on that path.

@@ -7,9 +7,12 @@
 
 namespace {
 constexpr char kPath[] = "/api/power/device/poll";
-constexpr unsigned long kPollMs = 3000;
+constexpr unsigned long kPollMs = 25000;
+constexpr unsigned long kMinPollMs = 15000;
+constexpr unsigned long kMaxPollMs = 60000;
 constexpr unsigned long kPulseGapMs = 5000;
-constexpr int kFirmwareVersion = 1;
+constexpr int kFirmwareVersion = 2;
+constexpr int kHttpTimeoutMs = 15000;
 
 char lastCommandId[80] = "";
 unsigned long lastPulseMs = 0;
@@ -74,6 +77,24 @@ bool extractJsonString(const String& body, const char* key, char* out, size_t ou
   int end = body.indexOf('"', start);
   if (end < 0 || end - start <= 0 || static_cast<size_t>(end - start) >= outLen) return false;
   body.substring(start, end).toCharArray(out, outLen);
+  return true;
+}
+
+bool extractJsonNumber(const String& body, const char* key, unsigned long* out) {
+  String marker = String("\"") + key + "\":";
+  int start = body.indexOf(marker);
+  if (start < 0) return false;
+  start += marker.length();
+  while (start < static_cast<int>(body.length()) && body[start] == ' ') start += 1;
+  unsigned long value = 0;
+  bool any = false;
+  while (start < static_cast<int>(body.length()) && body[start] >= '0' && body[start] <= '9') {
+    any = true;
+    value = value * 10 + static_cast<unsigned long>(body[start] - '0');
+    start += 1;
+  }
+  if (!any) return false;
+  *out = value;
   return true;
 }
 
@@ -153,13 +174,14 @@ void setup() {
 void loop() {
   static char pendingAckId[80] = "";
   static char pendingAckResult[16] = "ignored";
+  static unsigned long pollDelayMs = kPollMs;
   if (WiFi.status() != WL_CONNECTED || !timeReady()) {
-    delay(kPollMs);
+    delay(pollDelayMs);
     return;
   }
   uint8_t key[32];
   if (!hexToBytes(POWER_DEVICE_SECRET, key, sizeof(key)) || !strstr(POWER_CA_PEM, "BEGIN CERTIFICATE")) {
-    delay(kPollMs);
+    delay(pollDelayMs);
     return;
   }
 
@@ -167,7 +189,7 @@ void loop() {
   uint8_t hash[32];
   char hashHex[65];
   if (!sha256(reinterpret_cast<const uint8_t*>(body.c_str()), body.length(), hash)) {
-    delay(kPollMs);
+    delay(pollDelayMs);
     return;
   }
   bytesToHex(hash, sizeof(hash), hashHex);
@@ -183,7 +205,7 @@ void loop() {
   uint8_t mac[32];
   char signature[65];
   if (!hmacSha256(key, sizeof(key), message.c_str(), mac)) {
-    delay(kPollMs);
+    delay(pollDelayMs);
     return;
   }
   bytesToHex(mac, sizeof(mac), signature);
@@ -192,9 +214,10 @@ void loop() {
   client.setCACert(POWER_CA_PEM);
   HTTPClient http;
   if (!http.begin(client, String(POWER_BASE_URL) + kPath)) {
-    delay(kPollMs);
+    delay(pollDelayMs);
     return;
   }
+  http.setTimeout(kHttpTimeoutMs);
   http.addHeader("Content-Type", "application/json");
   http.addHeader("X-Power-Device-Id", POWER_DEVICE_ID);
   http.addHeader("X-Power-Timestamp", timestamp);
@@ -207,6 +230,10 @@ void loop() {
     pendingAckId[0] = 0;
     strncpy(pendingAckResult, "ignored", sizeof(pendingAckResult));
     applyCommand(response, pendingAckId, sizeof(pendingAckId), pendingAckResult, sizeof(pendingAckResult));
+    unsigned long nextPollMs = 0;
+    if (extractJsonNumber(response, "pollAfterMs", &nextPollMs) && nextPollMs >= kMinPollMs && nextPollMs <= kMaxPollMs) {
+      pollDelayMs = nextPollMs;
+    }
   }
-  delay(kPollMs);
+  delay(pollDelayMs);
 }
