@@ -49,7 +49,11 @@ restart_api() {
 }
 trap restart_api EXIT
 
-# The one-shot runner needs to read the private backup and restore volume ownership.
+# Production Compose drops ALL capabilities, so UID 0 does not keep default root powers.
+# The bind-mounted backup is mode 0600 and owned by the SSH operator, so DAC_OVERRIDE is
+# required to read it. After the SQLite copy, CHOWN and FOWNER restore UID 10001 ownership
+# and mode 0600 for the non-root API. Running as 10001 cannot read the operator-owned backup
+# without loosening those backup permissions.
 infra/compose-prod.sh run --rm --no-deps --user 0 \
   --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER \
   --volume "$backup_file:/tmp/audit-restore.sqlite3:ro" \

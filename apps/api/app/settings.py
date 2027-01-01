@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     webauthn_bootstrap_token: SecretStr = SecretStr("")
     cf_access_issuer: str = ""
     cf_access_aud: str = ""
+    cf_access_user_aud: str = ""
     cf_access_jwks_url: str = ""
     owner_emails: str = ""
     operator_emails: str = ""
@@ -60,6 +61,7 @@ class Settings(BaseSettings):
     mailcow_api_key: SecretStr = SecretStr("")
     postgres_url: SecretStr = SecretStr("")
     redis_url: SecretStr = SecretStr("")
+    rate_limit_redis_url: SecretStr = SecretStr("")
     ntfy_url: str = ""
     ntfy_topic: str = ""
     ntfy_token: SecretStr = SecretStr("")
@@ -260,6 +262,26 @@ class Settings(BaseSettings):
                 "::1",
             }:
                 raise ValueError("REDIS_URL must use rediss:// for remote hosts")
+        rate_limit_redis_url = self.rate_limit_redis_url.get_secret_value()
+        if rate_limit_redis_url:
+            rate_redis = urlsplit(rate_limit_redis_url)
+            if (
+                rate_redis.scheme not in {"redis", "rediss"}
+                or not rate_redis.hostname
+                or rate_redis.query
+                or rate_redis.fragment
+                or rate_redis.path not in {"", "/"}
+                and not re.fullmatch(r"/(?:0|[1-9][0-9]{0,3})", rate_redis.path)
+            ):
+                raise ValueError("RATE_LIMIT_REDIS_URL must be a Redis connection URL without options")
+            if rate_redis.scheme == "redis" and rate_redis.hostname not in {
+                "rate-redis",
+                "redis",
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            }:
+                raise ValueError("RATE_LIMIT_REDIS_URL must use rediss:// for remote hosts")
         ntfy_token = self.ntfy_token.get_secret_value()
         if bool(self.ntfy_url) != bool(self.ntfy_topic) or (ntfy_token and not self.ntfy_url):
             raise ValueError("NTFY_URL and NTFY_TOPIC must be configured together")
@@ -350,11 +372,25 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "CF_ACCESS_AUD must list 1 to 4 Access application audience tags"
                 )
+        if self.cf_access_user_aud.strip():
+            user_audiences = [part.strip() for part in self.cf_access_user_aud.split(",")]
+            if (
+                any(not part for part in user_audiences)
+                or len(user_audiences) > 4
+                or any(not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", part) for part in user_audiences)
+            ):
+                raise ValueError(
+                    "CF_ACCESS_USER_AUD must list 1 to 4 Access application audience tags"
+                )
+            if set(user_audiences) & set(self.access_audiences):
+                raise ValueError("CF_ACCESS_USER_AUD must not overlap CF_ACCESS_AUD")
         if self.app_mode == "live":
             if not self.cf_access_issuer or not self.cf_access_aud:
                 raise ValueError("Live mode requires CF_ACCESS_ISSUER and CF_ACCESS_AUD")
             if not self.web_origin:
                 raise ValueError("Live mode requires WEB_ORIGIN")
+            if self.app_env == "production" and not rate_limit_redis_url:
+                raise ValueError("Production Live mode requires RATE_LIMIT_REDIS_URL")
             issuer = urlsplit(self.cf_access_issuer)
             if (
                 issuer.scheme != "https"
@@ -377,6 +413,10 @@ class Settings(BaseSettings):
     @property
     def access_audiences(self) -> list[str]:
         return [item.strip() for item in self.cf_access_aud.split(",") if item.strip()]
+
+    @property
+    def user_access_audiences(self) -> list[str]:
+        return [item.strip() for item in self.cf_access_user_aud.split(",") if item.strip()]
 
     @property
     def jwks_url(self) -> str:

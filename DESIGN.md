@@ -4,7 +4,7 @@
 
 A dark, information-dense server control room. Preserve the supplied Claude design's quiet surfaces, blue actions, Korean labels, and visible connection states. The source design is the visual contract; no substitute mockup or decorative treatment.
 
-Reference sources: `HomeServer Admin.dc.html`, `HomeServer Overview 시안.dc.html`, `TimeChart.dc.html`, and `support.js` inside `프로젝트 시작 전 확인사항.zip`. The root `HomeServer Admin.html` is a bundled preview, not production source.
+The original Claude design bundle contained internal hostnames, LAN addresses, and tunnel layout, so those files are no longer stored in this public tree. This document remains the visual contract: dark palette, Pretendard, JetBrains Mono, navigation, and the interaction patterns below.
 
 ## 2. Color
 

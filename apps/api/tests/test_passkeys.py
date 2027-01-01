@@ -451,3 +451,57 @@ def test_passkey_routes_require_same_origin_bootstrap_and_fresh_reauthentication
         removed_event = next(event for event in audit if event["operation"] == "passkey.remove")
         assert removed_event["target"] == key_id
         assert removed_event["details"] == "MacBook"
+
+
+def test_bootstrap_token_stops_working_after_owner_enrollment(tmp_path, caplog):
+    settings = Settings(
+        app_env="production",
+        app_mode="live",
+        app_data_dir=tmp_path,
+        web_origin=ORIGIN,
+        webauthn_bootstrap_token=TOKEN,
+        cf_access_issuer="https://team.cloudflareaccess.com",
+        cf_access_aud="audience",
+        owner_emails="owner@example.com",
+    )
+    app = create_app(settings)
+    app.dependency_overrides[current_identity] = lambda: IDENTITY
+    registered = SimpleNamespace(
+        credential_id=b"credential-1",
+        credential_public_key=b"public-key",
+        sign_count=0,
+        user_verified=True,
+    )
+
+    with TestClient(app) as client:
+        start = client.post(
+            "/api/v1/webauthn/register/options",
+            headers=HEADERS,
+            json={"name": "MacBook", "bootstrapToken": TOKEN},
+        )
+        assert start.status_code == 200
+        with patch.object(passkeys, "verify_registration_response", return_value=registered):
+            finish = client.post(
+                "/api/v1/webauthn/register/verify",
+                headers=HEADERS,
+                json={
+                    "challengeId": start.json()["challengeId"],
+                    "credential": {"id": "Y3JlZGVudGlhbC0x", "rawId": "Y3JlZGVudGlhbC0x"},
+                },
+            )
+        assert finish.status_code == 200
+
+    other = Identity("account-2", "operator@example.com", "operator")
+    app.dependency_overrides[current_identity] = lambda: other
+    with caplog.at_level("WARNING", logger="homeserver.admin"):
+        with TestClient(app) as client:
+            status_response = client.get("/api/v1/webauthn/status")
+            blocked = client.post(
+                "/api/v1/webauthn/register/options",
+                headers=HEADERS,
+                json={"name": "Phone", "bootstrapToken": TOKEN},
+            )
+    assert status_response.json() == {"passkeys": [], "bootstrapRequired": False}
+    assert blocked.status_code == 403
+    assert TOKEN not in blocked.text
+    assert "WEBAUTHN_BOOTSTRAP_TOKEN is still set" in caplog.text

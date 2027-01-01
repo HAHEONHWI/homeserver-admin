@@ -23,6 +23,8 @@ export function subjectHash(subject: string): string {
 
 export const powerKeys = {
   nonce: (deviceId: string, nonce: string) => `power:v1:nonce:${deviceId}:${nonce}`,
+  pollSlot: (deviceId: string) => `power:v1:poll:${deviceId}`,
+  enrolled: "power:v1:enrolled",
   pending: (deviceId: string) => `power:v1:pending:${deviceId}`,
   inflight: (deviceId: string) => `power:v1:inflight:${deviceId}`,
   ack: (deviceId: string, commandId: string) => `power:v1:ack:${deviceId}:${commandId}`,

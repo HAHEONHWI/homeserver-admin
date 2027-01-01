@@ -27,6 +27,7 @@ from app.auth import Identity
 from app.settings import Settings
 from app.store import (
     add_passkey,
+    bootstrap_enrollment_open,
     consume_reauth_grant,
     consume_webauthn_challenge,
     delete_passkey,
@@ -42,14 +43,15 @@ _GRANT_TTL = 60
 _PASSKEY_ID = re.compile(r"^[A-Za-z0-9_-]{1,1024}$")
 
 
-def status_for(data_dir, subject: str) -> dict:
+def status_for(settings: Settings, data_dir, subject: str) -> dict:
     passkeys = list_passkeys(data_dir, subject)
+    bootstrap_open = bootstrap_enrollment_open(data_dir, settings.emails("owner_emails"))
     return {
         "passkeys": [
             {"id": item["credential_id"], "name": item["name"], "createdAt": item["created_at"]}
             for item in passkeys
         ],
-        "bootstrapRequired": not passkeys,
+        "bootstrapRequired": not passkeys and bootstrap_open,
     }
 
 
@@ -153,6 +155,10 @@ def begin_registration(
     now = time.time()
     bootstrap = not credentials
     if bootstrap:
+        if not bootstrap_enrollment_open(data_dir, settings.emails("owner_emails")):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Passkey bootstrap is closed after owner enrollment"
+            )
         expected = settings.webauthn_bootstrap_token.get_secret_value()
         if not expected:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Passkey bootstrap is not configured")

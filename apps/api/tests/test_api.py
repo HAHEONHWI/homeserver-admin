@@ -23,7 +23,7 @@ import app.notifications as notifications
 import app.providers as providers
 from app.auth import Identity, current_identity, resolve_role
 from app.main import create_app
-from app.rate_limit import RequestRateLimiter
+from app.rate_limit import RedisRequestRateLimiter, RequestRateLimiter
 from app.schemas import OverviewResponse, ResourceResponse
 from app.settings import Settings
 from app.store import (
@@ -1695,6 +1695,30 @@ def test_live_app_runs_and_cancels_ntfy_worker(tmp_path):
             assert started.wait(timeout=1)
 
 
+def test_api_responses_include_security_headers(tmp_path):
+    with TestClient(create_app(Settings(app_data_dir=tmp_path))) as client:
+        response = client.get("/health")
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert "strict-transport-security" in response.headers
+    assert "permissions-policy" in response.headers
+
+
+def test_production_live_mode_requires_rate_limit_redis(tmp_path, monkeypatch):
+    monkeypatch.delenv("RATE_LIMIT_REDIS_URL", raising=False)
+    with pytest.raises(ValueError, match="RATE_LIMIT_REDIS_URL"):
+        Settings(
+            app_env="production",
+            app_mode="live",
+            app_data_dir=tmp_path,
+            web_origin="https://dashboard.example.com",
+            cf_access_issuer="https://team.cloudflareaccess.com",
+            cf_access_aud="aud",
+        )
+
+
 def test_authenticated_api_requests_are_rate_limited_per_subject(tmp_path):
     config = Settings(
         app_env="production",
@@ -1727,6 +1751,18 @@ def test_authenticated_api_requests_are_rate_limited_per_subject(tmp_path):
     with TestClient(mock_app) as client:
         assert client.get("/api/v1/resources/settings").status_code == 200
         assert client.get("/api/v1/audit").status_code == 200
+
+    redis_app = create_app(config)
+    redis_app.state.rate_limiter = RedisRequestRateLimiter(
+        "redis://rate-redis:6379/0", limit=1
+    )
+    redis_app.dependency_overrides[current_identity] = lambda: Identity(
+        "redis-subject", "owner@example.com", "owner"
+    )
+    with TestClient(redis_app) as client:
+        assert client.get("/api/v1/resources/settings").status_code == 200
+        limited_again = client.get("/api/v1/audit")
+    assert limited_again.status_code == 429
 
 
 def test_docker_log_frames_decode_streams_and_reject_truncation():
@@ -2262,7 +2298,7 @@ def test_live_access_assertion_checks_signature_issuer_and_audience(tmp_path, mo
     assert wrong_signature.status_code == 401
 
 
-def test_forwarded_user_jwt_must_match_one_configured_audience(tmp_path, monkeypatch):
+def test_forwarded_user_jwt_requires_service_token_and_strict_audiences(tmp_path, monkeypatch):
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     class SigningKey:
@@ -2279,44 +2315,72 @@ def test_forwarded_user_jwt_must_match_one_configured_audience(tmp_path, monkeyp
         app_data_dir=tmp_path,
         web_origin="https://admin.example.com",
         cf_access_issuer="https://team.cloudflareaccess.com",
-        cf_access_aud="vercel-audience,api-audience",
+        cf_access_aud="api-audience",
+        cf_access_user_aud="vercel-audience",
         owner_emails="owner@example.com",
     )
-    assert config.access_audiences == ["vercel-audience", "api-audience"]
+    assert config.access_audiences == ["api-audience"]
+    assert config.user_access_audiences == ["vercel-audience"]
     app = create_app(config)
     now = int(time())
 
-    def token(audience):
+    def token(audience, email="owner@example.com", common_name=None, subject="owner-subject"):
+        claims = {
+            "iss": config.cf_access_issuer,
+            "aud": audience,
+            "exp": now + 120,
+        }
+        if email:
+            claims["email"] = email
+            claims["sub"] = subject
+        if common_name:
+            claims["common_name"] = common_name
         return jwt.encode(
-            {
-                "iss": config.cf_access_issuer,
-                "aud": audience,
-                "sub": "owner-subject",
-                "email": "owner@example.com",
-                "exp": now + 120,
-            },
+            claims,
             private_key,
             algorithm="RS256",
             headers={"kid": "test-key"},
         )
 
     with TestClient(app) as client:
-        forwarded = client.get(
+        proxied = client.get(
             "/api/v1/metrics/overview",
             headers={
+                "Cf-Access-Jwt-Assertion": token(
+                    "api-audience", email="", common_name="vercel-proxy.access"
+                ),
                 "X-HS-User-Access-Jwt": token("vercel-audience"),
-                "Cf-Access-Jwt-Assertion": token("api-audience"),
             },
         )
-        rejected = client.get(
+        direct_vercel = client.get(
+            "/api/v1/metrics/overview",
+            headers={"Cf-Access-Jwt-Assertion": token("vercel-audience")},
+        )
+        forwarded_only = client.get(
+            "/api/v1/metrics/overview",
+            headers={"X-HS-User-Access-Jwt": token("vercel-audience")},
+        )
+        user_assertion_wins = client.get(
             "/api/v1/metrics/overview",
             headers={
-                "X-HS-User-Access-Jwt": token("unknown-audience"),
-                "Cf-Access-Jwt-Assertion": token("vercel-audience"),
+                "Cf-Access-Jwt-Assertion": token("api-audience"),
+                "X-HS-User-Access-Jwt": token("vercel-audience"),
             },
         )
-    assert forwarded.status_code == 200
-    assert rejected.status_code == 401
+        wrong_user_audience = client.get(
+            "/api/v1/metrics/overview",
+            headers={
+                "Cf-Access-Jwt-Assertion": token(
+                    "api-audience", email="", common_name="vercel-proxy.access"
+                ),
+                "X-HS-User-Access-Jwt": token("api-audience"),
+            },
+        )
+    assert proxied.status_code == 200
+    assert direct_vercel.status_code == 401
+    assert forwarded_only.status_code == 401
+    assert user_assertion_wins.status_code == 200
+    assert wrong_user_audience.status_code == 401
     with pytest.raises(ValueError, match="audience tags"):
         Settings(
             app_env="production",
