@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     webauthn_bootstrap_token: SecretStr = SecretStr("")
     cf_access_issuer: str = ""
     cf_access_aud: str = ""
+    cf_access_user_aud: str = ""
     cf_access_jwks_url: str = ""
     owner_emails: str = ""
     operator_emails: str = ""
@@ -371,6 +372,18 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "CF_ACCESS_AUD must list 1 to 4 Access application audience tags"
                 )
+        if self.cf_access_user_aud.strip():
+            user_audiences = [part.strip() for part in self.cf_access_user_aud.split(",")]
+            if (
+                any(not part for part in user_audiences)
+                or len(user_audiences) > 4
+                or any(not re.fullmatch(r"[A-Za-z0-9._-]{1,200}", part) for part in user_audiences)
+            ):
+                raise ValueError(
+                    "CF_ACCESS_USER_AUD must list 1 to 4 Access application audience tags"
+                )
+            if set(user_audiences) & set(self.access_audiences):
+                raise ValueError("CF_ACCESS_USER_AUD must not overlap CF_ACCESS_AUD")
         if self.app_mode == "live":
             if not self.cf_access_issuer or not self.cf_access_aud:
                 raise ValueError("Live mode requires CF_ACCESS_ISSUER and CF_ACCESS_AUD")
@@ -400,6 +413,10 @@ class Settings(BaseSettings):
     @property
     def access_audiences(self) -> list[str]:
         return [item.strip() for item in self.cf_access_aud.split(",") if item.strip()]
+
+    @property
+    def user_access_audiences(self) -> list[str]:
+        return [item.strip() for item in self.cf_access_user_aud.split(",") if item.strip()]
 
     @property
     def jwks_url(self) -> str:

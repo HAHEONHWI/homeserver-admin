@@ -2,7 +2,7 @@ import { assertBrowserOrigin, requireOwner, relyingParty } from "@/lib/power/acc
 import { assertOwnerRate } from "@/lib/power/commands";
 import { bootstrapToken } from "@/lib/power/env";
 import { json, powerError, readJson } from "@/lib/power/http";
-import { beginRegistration, listPasskeys } from "@/lib/power/passkeys";
+import { beginRegistration, listPasskeys, powerEnrollmentClosed } from "@/lib/power/passkeys";
 import { powerStore } from "@/lib/power/store";
 import { PowerHttpError } from "@/lib/power/errors";
 
@@ -19,6 +19,13 @@ export async function POST(request: Request) {
     const body = await readJson(request, 2_048);
     if (typeof body.name !== "string") throw new PowerHttpError(400, "Invalid passkey name");
     const existing = await listPasskeys(store, identity.subject);
+    const enrollmentClosed = await powerEnrollmentClosed(store);
+    if (existing.length === 0 && enrollmentClosed) {
+      throw new PowerHttpError(403, "Passkey enrollment is closed");
+    }
+    if (existing.length === 0 && process.env.POWER_BOOTSTRAP_TOKEN?.trim()) {
+      console.warn("POWER_BOOTSTRAP_TOKEN is set; remove it after the first owner Passkey enrollment");
+    }
     const party = relyingParty(origin);
     return json(await beginRegistration({
       store,

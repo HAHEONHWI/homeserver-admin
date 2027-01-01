@@ -63,6 +63,9 @@ export async function beginRegistration(input: {
   const existing = await listPasskeys(input.store, input.subject);
   if (existing.length >= MAX_PASSKEYS) throw new PowerHttpError(409, "Passkey limit reached");
   if (existing.length === 0) {
+    if (await powerEnrollmentClosed(input.store)) {
+      throw new PowerHttpError(403, "Passkey enrollment is closed");
+    }
     if (!input.expectedBootstrap || !input.bootstrapToken || !bootstrapMatches(input.bootstrapToken, input.expectedBootstrap)) {
       throw new PowerHttpError(403, "Passkey enrollment token required");
     }
@@ -131,7 +134,12 @@ export async function finishRegistration(input: {
   const ids = parseIndex(await input.store.get(powerKeys.passkeyIndex(input.subject)));
   ids.push(record.id);
   await input.store.set(powerKeys.passkeyIndex(input.subject), JSON.stringify(ids.slice(-MAX_PASSKEYS)));
+  await input.store.set(powerKeys.enrolled, "1");
   await recordAudit(input.store, input.deviceId, { actor: input.email, kind: "enroll", detail: record.name });
+}
+
+export async function powerEnrollmentClosed(store: PowerStore): Promise<boolean> {
+  return (await store.get(powerKeys.enrolled)) === "1";
 }
 
 export async function beginReauthentication(input: {

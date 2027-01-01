@@ -1,10 +1,4 @@
-import {
-  assertDevicePollInterval,
-  assertDeviceRate,
-  claimDeviceNonce,
-  markDevicePollAccepted,
-  verifyDeviceRequest,
-} from "@/lib/power/protocol";
+import { authenticateDevice } from "@/lib/power/protocol";
 import { handleDevicePoll } from "@/lib/power/commands";
 import { requireDevice } from "@/lib/power/env";
 import { DEVICE_POLL_INTERVAL_MS } from "@/lib/power/keys";
@@ -21,7 +15,9 @@ export async function POST(request: Request) {
     const device = requireDevice();
     const body = await readBytes(request, 4_096);
     const nowMs = Date.now();
-    verifyDeviceRequest({
+    const store = powerStore();
+    await authenticateDevice({
+      store,
       secret: device.secret,
       deviceId: request.headers.get("x-power-device-id")?.trim() ?? "",
       expectedDeviceId: device.deviceId,
@@ -31,11 +27,6 @@ export async function POST(request: Request) {
       body,
       nowSeconds: Math.floor(nowMs / 1000),
     });
-    assertDeviceRate(device.deviceId, nowMs);
-    assertDevicePollInterval(device.deviceId, nowMs);
-    const store = powerStore();
-    await claimDeviceNonce(store, device.deviceId, request.headers.get("x-power-nonce")?.trim() ?? "");
-    markDevicePollAccepted(device.deviceId, nowMs);
     const result = await handleDevicePoll({
       store,
       deviceId: device.deviceId,

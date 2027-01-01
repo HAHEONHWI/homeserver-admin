@@ -3,10 +3,8 @@ import { test } from "node:test";
 import { PowerHttpError } from "./errors.ts";
 import { CountingPowerStore, MemoryPowerStore, assertUpstashUrl, storeCredentials } from "./store.ts";
 import {
-  assertDevicePollInterval,
   authenticateDevice,
-  markDevicePollAccepted,
-  resetDevicePollGuardsForTests,
+  claimDevicePollSlot,
   signDeviceRequest,
 } from "./protocol.ts";
 import {
@@ -48,7 +46,6 @@ async function authed(store: MemoryPowerStore | CountingPowerStore, request: Ret
 }
 
 test("device HMAC accepts one request and rejects tampering, skew, and replay", async () => {
-  resetDevicePollGuardsForTests();
   const store = new MemoryPowerStore();
   const body = Buffer.from(JSON.stringify({ state: "off", firmware: "0.1.0", ack: null }));
   await authed(store, signed(body));
@@ -144,25 +141,38 @@ test("store TTL hides an unclaimed command and grants are one-shot and action-bo
 });
 
 test("owner matching and device rate limit fail closed", async () => {
-  resetDevicePollGuardsForTests();
   assert.deepEqual(parseOwnerEmails(" Owner@Example.com, owner@example.com, ops@example.com "), ["owner@example.com", "ops@example.com"]);
   assert.equal(isOwnerEmail("owner@example.com", ["owner@example.com"]), true);
   assert.equal(isOwnerEmail("ops@example.com", ["owner@example.com"]), false);
 
   const store = new MemoryPowerStore();
   const body = Buffer.from("{}");
+  await authed(store, signed(body, "nonce-value-0000"));
+  await assert.rejects(
+    () => authed(store, signed(body, "nonce-value-0001")),
+    (error: unknown) => error instanceof PowerHttpError && error.status === 429,
+  );
+  store.now = () => Date.now() + 16_000;
   for (let index = 0; index < DEVICE_RATE_LIMIT; index += 1) {
-    const nonce = `nonce-value-${String(index).padStart(4, "0")}`;
-    await authed(store, signed(body, nonce));
+    await store.increment("power:v1:rate:device:home-pc", 60);
   }
   await assert.rejects(
-    () => authed(store, signed(body, "nonce-value-9999")),
+    () => authenticateDevice({
+      store,
+      secret,
+      deviceId,
+      expectedDeviceId: deviceId,
+      timestamp: String(nowSeconds),
+      nonce: "nonce-value-9999",
+      signature: signDeviceRequest(secret, String(nowSeconds), "nonce-value-9999", body),
+      body,
+      nowSeconds,
+    }),
     (error: unknown) => error instanceof PowerHttpError && error.status === 429,
   );
 });
 
-test("idle device polls use two Redis commands after the first heartbeat", async () => {
-  resetDevicePollGuardsForTests();
+test("idle device polls keep nonce, interval, and rate checks in Redis", async () => {
   resetHeartbeatWritesForTests();
   const inner = new MemoryPowerStore();
   const store = new CountingPowerStore(inner);
@@ -172,33 +182,31 @@ test("idle device polls use two Redis commands after the first heartbeat", async
   store.commands = 0;
   await authed(store, signed(body, "nonce-idle-00001"));
   await handleDevicePoll({ store, deviceId, body: pollBody, nowMs: nowSeconds * 1000 });
-  assert.equal(store.commands, 3);
+  assert.equal(store.commands, 6);
 
+  inner.now = () => Date.now() + 25_000;
   store.commands = 0;
   await authed(store, signed(body, "nonce-idle-00002"));
   const idle = await handleDevicePoll({ store, deviceId, body: pollBody, nowMs: nowSeconds * 1000 + 25_000 });
   assert.equal(idle.command, null);
-  assert.equal(store.commands, 2);
+  assert.equal(store.commands, 5);
 
   const pollsPerMonth = Math.floor((31 * 24 * 60 * 60 * 1000) / 25_000);
   const heartbeatWrites = Math.ceil((31 * 24 * 60 * 60) / 90);
-  const monthly = pollsPerMonth * 2 + heartbeatWrites;
+  const monthly = pollsPerMonth * 5 + heartbeatWrites;
   assert.equal(pollsPerMonth, 107_136);
-  assert.ok(monthly < 250_000);
+  assert.ok(monthly < 600_000);
 });
 
-test("device poll interval rejects bursts before a nonce is stored", async () => {
-  resetDevicePollGuardsForTests();
+test("device poll interval rejects bursts in Redis", async () => {
   const store = new MemoryPowerStore();
-  const started = nowSeconds * 1000;
-  assertDevicePollInterval(deviceId, started);
-  markDevicePollAccepted(deviceId, started);
-  assert.throws(
-    () => assertDevicePollInterval(deviceId, started + DEVICE_MIN_POLL_INTERVAL_MS - 1),
+  await claimDevicePollSlot(store, deviceId);
+  await assert.rejects(
+    () => claimDevicePollSlot(store, deviceId),
     (error: unknown) => error instanceof PowerHttpError && error.status === 429,
   );
-  assertDevicePollInterval(deviceId, started + DEVICE_MIN_POLL_INTERVAL_MS);
-  assert.equal(await store.get("power:v1:nonce:home-pc:nonce-value-0001"), null);
+  store.now = () => Date.now() + DEVICE_MIN_POLL_INTERVAL_MS;
+  await claimDevicePollSlot(store, deviceId);
 });
 
 test("power store credentials stay on Upstash and reject partial configuration", () => {
