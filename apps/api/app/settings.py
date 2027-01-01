@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     mailcow_api_key: SecretStr = SecretStr("")
     postgres_url: SecretStr = SecretStr("")
     redis_url: SecretStr = SecretStr("")
+    rate_limit_redis_url: SecretStr = SecretStr("")
     ntfy_url: str = ""
     ntfy_topic: str = ""
     ntfy_token: SecretStr = SecretStr("")
@@ -260,6 +261,26 @@ class Settings(BaseSettings):
                 "::1",
             }:
                 raise ValueError("REDIS_URL must use rediss:// for remote hosts")
+        rate_limit_redis_url = self.rate_limit_redis_url.get_secret_value()
+        if rate_limit_redis_url:
+            rate_redis = urlsplit(rate_limit_redis_url)
+            if (
+                rate_redis.scheme not in {"redis", "rediss"}
+                or not rate_redis.hostname
+                or rate_redis.query
+                or rate_redis.fragment
+                or rate_redis.path not in {"", "/"}
+                and not re.fullmatch(r"/(?:0|[1-9][0-9]{0,3})", rate_redis.path)
+            ):
+                raise ValueError("RATE_LIMIT_REDIS_URL must be a Redis connection URL without options")
+            if rate_redis.scheme == "redis" and rate_redis.hostname not in {
+                "rate-redis",
+                "redis",
+                "localhost",
+                "127.0.0.1",
+                "::1",
+            }:
+                raise ValueError("RATE_LIMIT_REDIS_URL must use rediss:// for remote hosts")
         ntfy_token = self.ntfy_token.get_secret_value()
         if bool(self.ntfy_url) != bool(self.ntfy_topic) or (ntfy_token and not self.ntfy_url):
             raise ValueError("NTFY_URL and NTFY_TOPIC must be configured together")
@@ -345,6 +366,8 @@ class Settings(BaseSettings):
                 raise ValueError("Live mode requires CF_ACCESS_ISSUER and CF_ACCESS_AUD")
             if not self.web_origin:
                 raise ValueError("Live mode requires WEB_ORIGIN")
+            if self.app_env == "production" and not rate_limit_redis_url:
+                raise ValueError("Production Live mode requires RATE_LIMIT_REDIS_URL")
             issuer = urlsplit(self.cf_access_issuer)
             if (
                 issuer.scheme != "https"

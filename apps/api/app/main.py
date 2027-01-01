@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
@@ -25,7 +26,7 @@ from app.providers import (
     portainer_containers,
     resource,
 )
-from app.rate_limit import RequestRateLimiter
+from app.rate_limit import build_rate_limiter
 from app.schemas import (
     AuditEvent,
     ContainerLogsResponse,
@@ -44,9 +45,11 @@ from app.schemas import (
     RegistrationVerifyResponse,
     ResourceResponse,
 )
+from app.security_headers import SecurityHeadersMiddleware
 from app.settings import Settings
 from app.store import (
     begin_live_job,
+    bootstrap_enrollment_open,
     consume_reauth_grant,
     finish_live_job,
     get_job,
@@ -77,6 +80,7 @@ RESOURCE_KEYS = {
 _CONTAINER_ACTIONS = {"start", "stop", "restart"}
 _DNS_ACTIONS = {"dns_create", "dns_update", "dns_delete"}
 STREAM_MAX_AGE_SECONDS = 60
+logger = logging.getLogger("homeserver.admin")
 
 
 def _container_action_target(settings: Settings, operation: str, container_id: str):
@@ -127,6 +131,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI):
         initialize(config.app_data_dir)
         prune_history(config.app_data_dir, config.audit_retention_days)
+        if (
+            config.webauthn_bootstrap_token.get_secret_value()
+            and not bootstrap_enrollment_open(config.app_data_dir, config.emails("owner_emails"))
+        ):
+            logger.warning(
+                "WEBAUTHN_BOOTSTRAP_TOKEN is still set after an owner Passkey was enrolled; "
+                "the token is ignored and should be removed from the API environment"
+            )
         notification_task = (
             asyncio.create_task(run_notification_loop(config, config.app_data_dir))
             if config.app_mode == "live" and config.ntfy_url
@@ -148,8 +160,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     application.add_middleware(RequestBodyLimitMiddleware, max_bytes=65_536)
+    application.add_middleware(SecurityHeadersMiddleware)
     application.state.settings = config
-    application.state.rate_limiter = RequestRateLimiter()
+    application.state.rate_limiter = build_rate_limiter(
+        config.rate_limit_redis_url.get_secret_value()
+    )
     application.state.stream_slots = asyncio.Semaphore(32)
     application.state.stream_subjects = {}
 
@@ -412,7 +427,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response: Response, identity: Identity = Depends(rate_limited_identity)
     ):
         response.headers["Cache-Control"] = "no-store"
-        return passkeys.status_for(config.app_data_dir, identity.subject)
+        return passkeys.status_for(config, config.app_data_dir, identity.subject)
 
     @application.post(
         "/api/v1/webauthn/reauth/options", response_model=ReauthOptionsResponse

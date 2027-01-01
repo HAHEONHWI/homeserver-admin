@@ -523,6 +523,18 @@ test("all routes meet the selected WCAG 2.2 AA automated rules", async ({ page }
   }
 });
 
+test("document responses include security headers", async ({ request }) => {
+  const response = await request.get("/");
+  expect(response.ok()).toBeTruthy();
+  const headers = response.headers();
+  expect(headers["x-frame-options"]).toBe("DENY");
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect(headers["referrer-policy"]).toBe("no-referrer");
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(headers["strict-transport-security"]).toContain("max-age=31536000");
+  expect(headers["permissions-policy"]).toContain("camera=()");
+});
+
 test("PWA manifest icon is available", async ({ page, request }) => {
   await page.goto("/");
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
