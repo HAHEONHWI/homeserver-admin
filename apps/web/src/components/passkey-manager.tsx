@@ -111,12 +111,13 @@ export function PasskeyManager() {
             </li>)}
           </ul> : <p className="passkey-empty">등록된 Passkey가 없습니다.</p>}
           {status.data.bootstrapRequired && <p className="passkey-help">첫 등록에는 서버 관리자가 발급한 <code>WEBAUTHN_BOOTSTRAP_TOKEN</code>이 필요합니다.</p>}
-          {!status.data.bootstrapRequired && <p className="passkey-help">추가·삭제할 때마다 기존 Passkey의 생체 인식 또는 기기 PIN으로 재인증합니다.</p>}
+          {!status.data.bootstrapRequired && status.data.passkeys.length === 0 && <p className="passkey-help">Owner Passkey가 등록된 뒤에는 초기 등록 토큰이 더 이상 동작하지 않습니다.</p>}
+          {!status.data.bootstrapRequired && status.data.passkeys.length > 0 && <p className="passkey-help">추가·삭제할 때마다 기존 Passkey의 생체 인식 또는 기기 PIN으로 재인증합니다.</p>}
           <form className="passkey-form" onSubmit={addPasskey}>
             <label className="passkey-field"><span>Passkey 이름</span><input className="passkey-input" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder="예: 개인 MacBook" autoComplete="off" required /></label>
             {status.data.bootstrapRequired && <label className="passkey-field"><span>초기 등록 토큰 · 64자리 소문자 16진수</span><input className="passkey-input" type="password" value={bootstrapToken} minLength={64} maxLength={64} pattern="[0-9a-f]{64}" onChange={(event) => setBootstrapToken(event.target.value)} autoComplete="off" spellCheck={false} required /></label>}
             {error && <p className="inline-error" role="alert">{error}</p>}
-            <div><button className="button button--primary" type="submit" disabled={busy || !name.trim() || (status.data.bootstrapRequired && !bootstrapToken)}>
+            <div><button className="button button--primary" type="submit" disabled={busy || !name.trim() || (status.data.passkeys.length === 0 && !status.data.bootstrapRequired) || (status.data.bootstrapRequired && !bootstrapToken)}>
               {busy ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{busy ? "확인 중…" : "Passkey 추가"}
             </button></div>
           </form>

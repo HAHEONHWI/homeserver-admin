@@ -44,7 +44,8 @@ def initialize(data_dir: Path) -> None:
                 public_key BLOB NOT NULL,
                 sign_count INTEGER NOT NULL,
                 name TEXT NOT NULL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                email TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS webauthn_credentials_subject
                 ON webauthn_credentials(subject);
@@ -76,6 +77,13 @@ def initialize(data_dir: Path) -> None:
         if "details" not in audit_columns:
             connection.execute(
                 "ALTER TABLE audit_events ADD COLUMN details TEXT NOT NULL DEFAULT ''"
+            )
+        credential_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(webauthn_credentials)")
+        }
+        if "email" not in credential_columns:
+            connection.execute(
+                "ALTER TABLE webauthn_credentials ADD COLUMN email TEXT NOT NULL DEFAULT ''"
             )
         connection.execute("DELETE FROM webauthn_challenges")
         connection.execute("DELETE FROM webauthn_grants")
@@ -182,6 +190,19 @@ def replace_notification_alerts(data_dir: Path, alerts: dict[str, str]) -> None:
         )
 
 
+def bootstrap_enrollment_open(data_dir: Path, owner_emails: set[str]) -> bool:
+    with sqlite3.connect(database_path(data_dir), timeout=5) as connection:
+        rows = connection.execute("SELECT email FROM webauthn_credentials").fetchall()
+    if not rows:
+        return True
+    emails = [str(row[0] or "").strip().lower() for row in rows]
+    if any(not email for email in emails):
+        return False
+    if not owner_emails:
+        return False
+    return not any(email in owner_emails for email in emails)
+
+
 def list_passkeys(data_dir: Path, subject: str) -> list[dict]:
     with sqlite3.connect(database_path(data_dir), timeout=5) as connection:
         connection.row_factory = sqlite3.Row
@@ -228,9 +249,17 @@ def add_passkey(
                     return False
             connection.execute(
                 "INSERT INTO webauthn_credentials "
-                "(credential_id, subject, public_key, sign_count, name, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (credential_id, subject, public_key, sign_count, name, created_at),
+                "(credential_id, subject, public_key, sign_count, name, created_at, email) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    credential_id,
+                    subject,
+                    public_key,
+                    sign_count,
+                    name,
+                    created_at,
+                    actor.strip().lower(),
+                ),
             )
             connection.execute(
                 "INSERT INTO audit_events (id, actor, operation, target, result, created_at, details) "

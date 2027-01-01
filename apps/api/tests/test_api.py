@@ -23,7 +23,7 @@ import app.notifications as notifications
 import app.providers as providers
 from app.auth import Identity, current_identity, resolve_role
 from app.main import create_app
-from app.rate_limit import RequestRateLimiter
+from app.rate_limit import RedisRequestRateLimiter, RequestRateLimiter
 from app.schemas import OverviewResponse, ResourceResponse
 from app.settings import Settings
 from app.store import (
@@ -1695,6 +1695,30 @@ def test_live_app_runs_and_cancels_ntfy_worker(tmp_path):
             assert started.wait(timeout=1)
 
 
+def test_api_responses_include_security_headers(tmp_path):
+    with TestClient(create_app(Settings(app_data_dir=tmp_path))) as client:
+        response = client.get("/health")
+    assert response.headers["x-frame-options"] == "DENY"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+    assert "strict-transport-security" in response.headers
+    assert "permissions-policy" in response.headers
+
+
+def test_production_live_mode_requires_rate_limit_redis(tmp_path, monkeypatch):
+    monkeypatch.delenv("RATE_LIMIT_REDIS_URL", raising=False)
+    with pytest.raises(ValueError, match="RATE_LIMIT_REDIS_URL"):
+        Settings(
+            app_env="production",
+            app_mode="live",
+            app_data_dir=tmp_path,
+            web_origin="https://dashboard.example.com",
+            cf_access_issuer="https://team.cloudflareaccess.com",
+            cf_access_aud="aud",
+        )
+
+
 def test_authenticated_api_requests_are_rate_limited_per_subject(tmp_path):
     config = Settings(
         app_env="production",
@@ -1727,6 +1751,18 @@ def test_authenticated_api_requests_are_rate_limited_per_subject(tmp_path):
     with TestClient(mock_app) as client:
         assert client.get("/api/v1/resources/settings").status_code == 200
         assert client.get("/api/v1/audit").status_code == 200
+
+    redis_app = create_app(config)
+    redis_app.state.rate_limiter = RedisRequestRateLimiter(
+        "redis://rate-redis:6379/0", limit=1
+    )
+    redis_app.dependency_overrides[current_identity] = lambda: Identity(
+        "redis-subject", "owner@example.com", "owner"
+    )
+    with TestClient(redis_app) as client:
+        assert client.get("/api/v1/resources/settings").status_code == 200
+        limited_again = client.get("/api/v1/audit")
+    assert limited_again.status_code == 429
 
 
 def test_docker_log_frames_decode_streams_and_reject_truncation():

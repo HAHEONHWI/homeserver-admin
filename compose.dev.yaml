@@ -7,6 +7,7 @@ services:
       APP_DATA_DIR: /data
       AUDIT_RETENTION_DAYS: ${AUDIT_RETENTION_DAYS:-365}
       WEB_ORIGIN: http://localhost:3000
+      RATE_LIMIT_REDIS_URL: redis://rate-redis:6379/0
     volumes:
       - api-data:/data
     expose:
@@ -18,6 +19,19 @@ services:
     security_opt: [no-new-privileges:true]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      rate-redis:
+        condition: service_healthy
+    networks: [backend]
+
+  rate-redis:
+    image: redis:7.4.7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5

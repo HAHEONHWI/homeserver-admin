@@ -29,6 +29,7 @@ services:
       MAILCOW_API_KEY: ${MAILCOW_API_KEY:-}
       POSTGRES_URL: ${POSTGRES_URL:-}
       REDIS_URL: ${REDIS_URL:-}
+      RATE_LIMIT_REDIS_URL: redis://rate-redis:6379/0
       NTFY_URL: ${NTFY_URL:-}
       NTFY_TOPIC: ${NTFY_TOPIC:-}
       NTFY_TOKEN: ${NTFY_TOKEN:-}
@@ -53,7 +54,27 @@ services:
       interval: 15s
       timeout: 3s
       retries: 5
+    depends_on:
+      rate-redis:
+        condition: service_healthy
     networks: [edge, backend, agent-private]
+
+  rate-redis:
+    image: redis:7.4.7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    read_only: true
+    tmpfs:
+      - /data:rw,noexec,nosuid,size=16m
+      - /tmp:rw,noexec,nosuid,size=8m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [backend]
 
   agent:
     image: ${GHCR_NAMESPACE:-ghcr.io/haheonhwi/homeserver-admin}-agent:${IMAGE_TAG:?Set IMAGE_TAG in .env}@${AGENT_IMAGE_DIGEST:?Set AGENT_IMAGE_DIGEST in .env}
